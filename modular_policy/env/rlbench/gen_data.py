@@ -69,7 +69,17 @@ def worker(
     while idx < len(task_idices):
         task_idx = task_idices[idx]
         task_name = task_names[task_idx]
-        env.set_task(task_name)
+        
+        try:
+            env.set_task(task_name)
+        except RuntimeError as e:
+            if "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                # 路径规划API错误，跳过这个任务
+                print(f"Worker {worker_id} - [{idx+1}/{len(task_idices)}]: task: {task_name}, 路径规划API失败，跳过")
+                idx += 1
+                continue
+            else:
+                raise e
         
         try:
             this_total_count, this_data_collected = generate_one_episode_data(env)
@@ -77,6 +87,10 @@ def worker(
             if str(e) == 'Could not collect demos. Maybe a problem with the task?':
                 # skip this episode
                 print(f"Worker {worker_id} - [{idx+1}/{len(task_idices)}]: task: {env.task_name}, failed")
+                continue
+            elif "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                # 路径规划API错误，跳过这个episode
+                print(f"Worker {worker_id} - [{idx+1}/{len(task_idices)}]: task: {env.task_name}, 路径规划API失败，跳过")
                 continue
             else:
                 raise e
@@ -170,7 +184,15 @@ def uniprocess_core(
     )
 
     for task_idx, task_name in enumerate(get_subtasks(task_name)):
-        env.set_task(task_name)
+        try:
+            env.set_task(task_name)
+        except RuntimeError as e:
+            if "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                # 路径规划API错误，跳过这个任务
+                print(f"任务 '{task_name}' 路径规划API失败，跳过该任务")
+                continue
+            else:
+                raise e
 
         episode_idx = 0
         while episode_idx < num_eps_per_task:
@@ -180,6 +202,10 @@ def uniprocess_core(
                 if str(e) == 'Could not collect demos. Maybe a problem with the task?':
                     # skip this episode
                     print(f"Episode {episode_idx + num_eps_per_task * task_idx + 1} failed. Skip")
+                    continue
+                elif "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                    # 路径规划API错误，跳过这个episode
+                    print(f"Episode {episode_idx + num_eps_per_task * task_idx + 1} 路径规划API失败，跳过")
                     continue
                 else:
                     raise e

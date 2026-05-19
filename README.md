@@ -1,34 +1,195 @@
-# Multi-Modal Policy Consensus
+# Policy Consensus 结题版说明
 
-Multi-Modal Manipulation via Multi-Modal Policy Consensus
-
-📄 [Paper](https://arxiv.org/abs/2509.23468) | 🌐 [Project Page](https://policyconsensus.github.io) | 📝 [Blog](https://www.notion.so/Multi-Modal-Manipulation-via-Policy-Consensus-28645464339980d6a8a4ca588dec3905) | 📜 [Deepwiki](https://deepwiki.com/policyconsensus/policyconsensus)
-
-<a href="https://haonan16.github.io/">Haonan Chen<sup>1,4</sup></a>,
-<a href="https://www.linkedin.com/in/jiaming-xu-7b4857264/">Jiaming Xu<sup>1*</sup></a>,
-<a href="https://www.linkedin.com/in/hongyu-chen-91996b22b">Hongyu Chen<sup>1*</sup></a>,
-<a href="https://www.linkedin.com/in/kaiwen-hong-524520141/?locale=en_US">Kaiwen Hong<sup>1</sup></a>,
-<a href="https://binghao-huang.github.io/">Binghao Huang<sup>2</sup></a>,
-<a href="https://chaoqi-liu.com/">Chaoqi Liu<sup>1</sup></a>,
-<br>
-<a href="https://jiayuanm.com/">Jiayuan Mao<sup>3</sup></a>,
-<a href="https://yunzhuli.github.io/">Yunzhu Li<sup>2</sup></a>,
-<a href="https://yilundu.github.io/">Yilun Du<sup>4†</sup></a>,
-<a href="https://krdc.web.illinois.edu/">Katherine Driggs-Campbell<sup>1†</sup></a>
-
-¹ University of Illinois Urbana-Champaign
-² Columbia University
-³ Massachusetts Institute of Technology
-⁴ Harvard University
-
-*Equal contribution
-†Equal advising
+本仓库基于 Policy Consensus 框架与 RLBench 仿真环境，完成了 `open_box` 单任务训练，并整理了面向 MT4 组合策略 checkpoint 的跨任务迁移评估方案。当前仓库用于项目结题与结果归档，文档口径统一基于现有 `policy-consensus` conda 环境。
 
 ![Teaser](images/teaser.png)
 
-## Citation
+## 项目简介
 
-If you use this work in your research, please cite:
+本项目围绕两条主线组织：
+
+- 主线 A：`open_box` 单任务 `RGB-only` 训练线，作为已完成的单任务成果。
+- 主线 B：`output/ep-0600_sr-0.750.ckpt` 对应的 `rb-mt4` 组合策略训练线，观测包含 `RGB + fused_pointcloud + fused_dino + robot_state`，作为跨任务迁移评估与剩余任务分析主线。
+
+仓库中也包含 Vision-Tactile 扩展代码与真实机器人分支，但这部分属于框架能力与算法扩展，不是当前 `RLBench open_box` 主实验输入。
+
+## 核心成果
+
+### 1. `open_box` 单任务成果
+
+- 已完成 `open_box` 单任务 `RGB-only` 训练配置落地
+- 配置证据位于：
+  - [`output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml`](/home/lksjoif/policyconsensus/output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml)
+- 该实验的真实观测输入为：
+  - `front_rgb`: `[3, 128, 128]`
+  - `wrist_rgb`: `[3, 128, 128]`
+  - `overhead_rgb`: `[3, 128, 128]`
+  - `joint_positions`: `[7]`
+  - `gripper_joint_positions`: `[2]`
+- 动作为 `9` 维关节/夹爪控制
+
+### 2. MT4 组合策略成果
+
+- 代表性 checkpoint：
+  - [`output/ep-0600_sr-0.750.ckpt`](/home/lksjoif/policyconsensus/output/ep-0600_sr-0.750.ckpt)
+- 该 checkpoint 对应 `rb-mt4` 组合策略实验，包含：
+  - 多视角 RGB
+  - `fused_pointcloud`
+  - `fused_dino`
+  - 机器人状态
+- 该模型适合作为剩余任务 `open_drawer`、`take_umbrella_out_of_umbrella_stand`、`toilet_seat_up` 的零样本或小样本迁移评估基座
+
+## 环境基线
+
+当前结题与复现实验统一使用：
+
+```bash
+conda activate policy-consensus
+```
+
+后续所有命令默认建立在该环境之上。
+
+RLBench 相关运行前建议统一设置：
+
+```bash
+export COPPELIASIM_ROOT="$HOME/.coppeliasim.bak"
+export LD_LIBRARY_PATH="$COPPELIASIM_ROOT:$LD_LIBRARY_PATH"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
+export PARALLEL_RLBENCH=0
+```
+
+`PARALLEL_RLBENCH=0` 会强制使用非并行 runner，作为结题阶段推荐的更稳妥评估路径。
+
+## 硬件与运行条件
+
+项目训练过程中经历过从消费级 GPU 到数据中心 GPU 的迁移：
+
+- 在 `RTX 4070` 上训练曾出现训练稳定性、资源约束或环境兼容性问题
+- 为保证正式训练可完成且结果稳定，最终租用 `A100` 完成核心训练
+- 结题复盘中将其归类为“训练资源与稳定性问题”，与 RLBench 初始化类问题分开讨论
+
+## 仓库结构
+
+结题版主要关注以下目录：
+
+- [`modular_policy/`](modular_policy/)：核心策略、模型、环境和工作区实现
+- [`scripts/`](scripts/)：训练、评估、数据处理与结题辅助脚本
+- [`docs/closure/`](docs/closure/)：结题正文素材、环境复盘、迁移评估方案
+- [`figures/`](figures/)：论文/报告图表
+- [`images/`](images/)：说明图片
+- [`data/`](data/)：数据目录，体积较大，不建议纳入轻量发布包
+- [`output/`](output/)：训练与评估工件目录，包含 checkpoint 和评估残留
+
+## 数据与模型工件
+
+当前仓库体量较大：
+
+- `data/` 约 `29G`
+- `output/` 约 `15G`
+
+因此发布版建议采用“源码 + 精选工件 + 外链数据”的瘦身策略，而不是直接打包整个仓库。
+
+建议保留的代表性工件：
+
+- [`output/ep-0600_sr-0.750.ckpt`](/home/lksjoif/policyconsensus/output/ep-0600_sr-0.750.ckpt)
+- [`output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml`](/home/lksjoif/policyconsensus/output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml)
+- [`figures/`](figures/)
+- [`images/`](images/)
+
+如果你手头还有 `open_box RGB-only` 对应 checkpoint，可将其补入成果包；若没有，则当前仓库只保留其配置证据与命令模板。
+
+## 快速推理
+
+### 1. `open_box` 单任务 `RGB-only`
+
+如果已有对应单任务 checkpoint，推荐使用：
+
+```bash
+conda activate policy-consensus
+export COPPELIASIM_ROOT="$HOME/.coppeliasim.bak"
+export LD_LIBRARY_PATH="$COPPELIASIM_ROOT:$LD_LIBRARY_PATH"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
+export PARALLEL_RLBENCH=0
+
+python scripts/eval_policy.py sim \
+  -c /path/to/open_box_rgb_only.ckpt \
+  -o output/eval_results/open_box_rgb_only_eval \
+  -n 20 \
+  -d cuda:0
+```
+
+当前仓库中的单任务配置证据使用的是：
+
+```bash
+output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml
+```
+
+### 2. MT4 checkpoint 跨任务评估
+
+使用 `archive/scripts/eval_single_task.py` 对代表性 MT4 checkpoint 做逐任务评估：
+
+```bash
+conda activate policy-consensus
+export COPPELIASIM_ROOT="$HOME/.coppeliasim.bak"
+export LD_LIBRARY_PATH="$COPPELIASIM_ROOT:$LD_LIBRARY_PATH"
+export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
+export PARALLEL_RLBENCH=0
+
+python archive/scripts/eval_single_task.py \
+  -c /home/lksjoif/policyconsensus/output/ep-0600_sr-0.750.ckpt \
+  -t open_box \
+  -n 20 \
+  -d cuda:0
+```
+
+其余任务只需替换 `-t`：
+
+- `open_drawer`
+- `take_umbrella_out_of_umbrella_stand`
+- `toilet_seat_up`
+
+## 已知限制
+
+- 当前最大的阻碍不是模型表达力，而是 `CoppeliaSim 4.1.0 + RLBench` 对部分任务的初始化兼容性
+- `open_drawer`、`toilet_seat_up`、`take_umbrella_out_of_umbrella_stand` 在当前环境下可能触发：
+
+```text
+RuntimeError: The call failed on the V-REP side. Return value: -1
+```
+
+- 该问题本质上是 `task.validate()` 调用 CoppeliaSim 4.1.0 路径规划/OMPL 失败
+- 因此结题时需要把剩余任务区分为：
+  - 模型可迁移但环境阻塞
+  - 模型可迁移且可完成评估
+
+## 结题文档
+
+结题阶段的补充材料集中在：
+
+- [`docs/closure/README_CLOSURE.md`](docs/closure/README_CLOSURE.md)
+- [`docs/closure/multimodal_assets_and_algorithm.md`](docs/closure/multimodal_assets_and_algorithm.md)
+- [`docs/closure/technical_log_and_environment_postmortem.md`](docs/closure/technical_log_and_environment_postmortem.md)
+- [`docs/closure/transfer_evaluation_plan.md`](docs/closure/transfer_evaluation_plan.md)
+
+## 仓库脱水
+
+仓库提供了一个非破坏性清理脚本：
+
+```bash
+bash scripts/cleanup_repo.sh --dry-run
+```
+
+确认输出无误后再执行：
+
+```bash
+bash scripts/cleanup_repo.sh --apply
+```
+
+脚本会优先清理缓存、wandb、历史日志、`__pycache__`、以及没有 `eval_log.json` 的中断评估目录，不会删除源码和代表性工件。
+
+## 引用与致谢
+
+如果你使用原始 Policy Consensus 工作，请引用：
 
 ```bibtex
 @misc{chen2025multimodalmanipulationmultimodalpolicy,
@@ -41,352 +202,3 @@ If you use this work in your research, please cite:
       url={https://arxiv.org/abs/2509.23468},
 }
 ```
-
-## Project Structure
-
-This project is organized into several key directories:
-
-- [`modular_policy/`](modular_policy/): Contains the core policy implementation, including models, environments, and training/evaluation scripts.
-- [`scripts/`](scripts/): Utility scripts for data generation, processing, analysis, and policy evaluation.
-- [`third_party/`](third_party/): External dependencies and libraries.
-- [`data/`](data/): Dataset storage directory.
-- [`output/`](output/): Default directory for experiment outputs, checkpoints, and evaluation results.
-
-## Quick Setup
-
-### Automated Setup (Recommended)
-
-For **local Linux** systems:
-
-```bash
-./setup.sh
-```
-
-For **cluster** environments:
-
-```bash
-./setup.sh --cluster
-```
-
-For **real robot** environments:
-
-```bash
-./setup.sh --real
-```
-
-The script automatically:
-
-- ✅ Configures environment variables in `~/.bashrc`
-- ✅ Downloads and installs MuJoCo 210
-- ✅ Downloads and installs CoppeliaSim (local only)
-- ✅ Creates conda environment with all dependencies
-- ✅ Installs the package in development mode
-
-### Manual Setup
-
-If you prefer manual installation or encounter issues:
-
-<details>
-<summary>Click to expand manual installation steps</summary>
-
-**1. Configure environment variables** - Add to `~/.bashrc`:
-
-```bash
-# Common (both local and cluster)
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:${HOME}/.mujoco/mujoco210/bin
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/nvidia
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/cuda/lib64
-export MUJOCO_GL=egl
-
-export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH
-
-# Local Linux only (skip for cluster)
-export COPPELIASIM_ROOT=${HOME}/.coppeliasim
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$COPPELIASIM_ROOT
-export QT_QPA_PLATFORM_PLUGIN_PATH=$COPPELIASIM_ROOT
-```
-
-**2. Install MuJoCo**:
-
-```bash
-mkdir -p ~/.mujoco && cd ~/.mujoco
-wget https://mujoco.org/download/mujoco210-linux-x86_64.tar.gz -O mujoco210.tar.gz --no-check-certificate
-tar -xvzf mujoco210.tar.gz
-```
-
-**3. Install CoppeliaSim** (local Linux only):
-
-```bash
-wget https://downloads.coppeliarobotics.com/V4_1_0/CoppeliaSim_Edu_V4_1_0_Ubuntu20_04.tar.xz
-mkdir -p $COPPELIASIM_ROOT && tar -xf CoppeliaSim_Edu_V4_1_0_Ubuntu20_04.tar.xz -C $COPPELIASIM_ROOT --strip-components 1
-rm -rf CoppeliaSim_Edu_V4_1_0_Ubuntu20_04.tar.xz
-```
-
-**4. Create conda environment**:
-
-```bash
-mamba install mamba==1.5.9 -n base -c conda-forge
-
-# Local (simulation)
-mamba env create -f conda_environment.yaml
-
-# Cluster
-mamba env create -f conda_environment_cluster.yaml
-
-# Real robot
-mamba env create -f conda_environment_real.yaml
-
-# Activate and install
-conda activate policy-consensus
-pip install -e .
-```
-
-</details>
-
-### Getting Started
-
-After setup:
-
-```bash
-source ~/.bashrc  # If first time setup
-conda activate policy-consensus
-```
-
-## Pre-Collected Datasets
-
-Download pre-collected demonstration datasets from Hugging Face:
-
-**Simulation (RLBench MT4):**
-
-- **4 Multi-Task Benchmark** (200 demos in total): [Download from Hugging Face](https://huggingface.co/datasets/haonan-chen/policy-consensus/resolve/main/mt4_expert_200.zarr.tar.gz)
-
-**Real-World (UR5e Robot):**
-
-- **Puzzle Insertion** (50 demos): [Download from Hugging Face](https://huggingface.co/datasets/haonan-chen/policy-consensus/resolve/main/puzzle_expert_50.zarr.tar.gz)
-
-**Usage:**
-
-```bash
-# Download and extract simulation dataset
-wget https://huggingface.co/datasets/haonan-chen/policy-consensus/resolve/main/mt4_expert_200.zarr.tar.gz -O mt4_expert_200.zarr.tar.gz
-mkdir -p data/rlbench
-tar -xzf mt4_expert_200.zarr.tar.gz -C data/rlbench/
-
-# Download and extract real-world dataset
-wget https://huggingface.co/datasets/haonan-chen/policy-consensus/resolve/main/puzzle_expert_50.zarr.tar.gz -O puzzle_expert_50.zarr.tar.gz
-mkdir -p data
-tar -xzf puzzle_expert_50.zarr.tar.gz -C data/
-
-# Verify datasets
-python scripts/inspect_and_replay_dataset.py data/rlbench/mt4_expert_200.zarr --inspect-only
-python scripts/inspect_and_replay_dataset.py data/puzzle_expert_50.zarr --inspect-only
-```
-
-For real-world data collection and complete workflow, see [Real-World Guide](real_world.md).
-
-## Quick Start
-
-End-to-end workflow for simulation tasks:
-
-```bash
-# 1. Download pre-collected dataset (see above) OR generate your own:
-python scripts/manip_data.py gen rlbench -t mt4 -c 200
-
-# 2. Train compositional policy (RGB + PCD + DINO)
-python scripts/manip_policy.py \
-  --config-name="train_dp_unets_spec_rgb_pcd_dino" \
-  task=rlbench/mt4 \
-  task.dataset.zarr_path=data/rlbench/mt4_expert_200.zarr \
-  training.num_epochs=1001
-
-# 3. Evaluate trained policy
-python scripts/eval_policy.py sim \
-  -c output/checkpoints/latest.ckpt \
-  -o output/eval_results/ \
-  -n 200
-```
-
-**For real-world tasks:** See the [Real-World Guide](real_world.md) for hardware setup, dataset downloads, and complete workflows.
-
----
-
-## Generate Data (Simulation)
-
-This section details how to generate simulation demonstration data within simulation environments (RLBench). For real-world data collection, please refer to the [Real-World Robotic Manipulation Guide](real_world.md#data-collection).
-
-Run scripted policy associated with the simulation benchmark for data generation.
-
-```bash
-python scripts/manip_data.py gen rlbench -t [task name] -c [num episodes]
-
-# e.g. generate 50 demo for each task in MT4 set of RLBench benchmark
-python scripts/manip_data.py gen rlbench -t mt4 -c 200
-```
-
-## Train Policy
-
-### Simulation (RLBench Multi-Task)
-
-**Ours - Compositional Policy (RGB + PCD + DINO):**
-
-```bash
-python scripts/manip_policy.py \
-  --config-name="train_dp_unets_spec_rgb_pcd_dino" \
-  task=rlbench/mt4 \
-  task.dataset.zarr_path=data/rlbench/mt4_expert_200.zarr \
-  training.num_epochs=1001
-```
-
-**Baselines:**
-
-```bash
-# Feature Concatenation (RGB + PCD + DINO)
-python scripts/manip_policy.py \
-  --config-name="train_dp_unet_rgb_pcd_dino" \
-  task=rlbench/mt4 \
-  task.dataset.zarr_path=data/rlbench/mt4_expert_200.zarr \
-  training.num_epochs=1001
-
-# RGB Only
-python scripts/manip_policy.py \
-  --config-name="train_dp_unet_rgb" \
-  task=rlbench/mt4 \
-  task.dataset.zarr_path=data/rlbench/mt4_expert_200.zarr \
-  training.num_epochs=1001
-```
-
-### Real-World Tasks
-
-See the [Real-World Guide](real_world.md) for complete workflow including:
-
-- Data collection procedures
-- Pre-collected dataset downloads
-- Training configurations
-- Evaluation protocols and safety guidelines
-
-**Ours - Specialized RGB + Tactile (Policy Composition):**
-
-```bash
-python scripts/manip_policy.py \
-  --config-name="train_dp_unets_spec_rgb_tactile" \
-  task=real/puzzle_expert \
-  task.dataset.zarr_path=data/puzzle_expert_50.zarr \
-  training.num_epochs=1001 \
-  policy.obs_encoders.0.model_library.RobomimicRgbEncoder.crop_shape='[91, 121]' \
-  policy.obs_encoders.1.model_library.RobomimicTactileEncoder.crop_shape='[15, 30]'
-```
-
-**Baselines:**
-
-```bash
-# Feature Concatenation (RGB + Tactile)
-python scripts/manip_policy.py \
-  --config-name="train_dp_unet_rgb_tactile" \
-  task=real/puzzle_expert \
-  task.dataset.zarr_path=data/puzzle_expert_50.zarr \
-  training.num_epochs=1001
-
-# RGB Only
-python scripts/manip_policy.py \
-  --config-name="train_dp_unet_rgb" \
-  task=real/puzzle_expert \
-  task.dataset.zarr_path=data/puzzle_expert_50.zarr \
-  task.dataset.obs_keys="['camera_0_color','camera_1_color','robot_joint']"
-```
-
-See `modular_policy/config/` for all available configurations.
-
-## Dataset Visualization and Inspection
-
-The inspection tool works with both simulation and real-world datasets, though we primarily use it for real-world data analysis. For more examples and details, refer to the [Real-World Robotic Manipulation Guide](real_world.md#dataset-analysis).
-
-**Visualize episodes as videos:**
-
-```bash
-python scripts/inspect_and_replay_dataset.py data/puzzle_expert_50.zarr --video-only --episodes 0 1 2 3 4
-```
-
-**Inspect dataset structure and statistics:**
-
-```bash
-python scripts/inspect_and_replay_dataset.py data/puzzle_expert_50.zarr --inspect-only
-```
-
-<details>
-<summary>Advanced options</summary>
-
-**Video generation:**
-
-- `--output-dir <dir>`: Custom output directory
-- `--fps <num>`: Frame rate (default: 10)
-- `--no-tactile`: Disable tactile visualization
-
-**Dataset inspection:**
-
-- `--no-samples`: Skip sample data (faster for large datasets)
-- `--max-episodes <num>`: Inspect more episodes in detail
-
-The script automatically detects camera views, visualizes tactile data with heatmaps, and provides dataset statistics including episode counts, data keys, and quality checks.
-
-</details>
-
-## Evaluate Policy
-
-### Simulation
-
-**Basic Evaluation:**
-
-```bash
-python scripts/eval_policy.py sim \
-  -c output/checkpoints/policy.ckpt \
-  -o output/eval_results/ \
-  -n 200
-```
-
-**Examples:**
-
-```bash
-# Evaluate our compositional policy (RLBench MT4)
-python scripts/eval_policy.py sim \
-  -c output/rlbench_compositional/checkpoints/ep-1000_sr-0.999.ckpt \
-  -o output/eval/rlbench/compositional \
-  -n 200
-
-# Evaluate baseline - Feature Concatenation (RGB + PCD + DINO)
-python scripts/eval_policy.py sim \
-  -c output/rlbench_concat_baseline/checkpoints/ep-1000_sr-0.999.ckpt \
-  -o output/eval/rlbench/concat_baseline \
-  -n 200
-
-# Evaluate baseline - RGB only
-python scripts/eval_policy.py sim \
-  -c output/rlbench_rgb_baseline/checkpoints/ep-1000_sr-0.999.ckpt \
-  -o output/eval/rlbench/rgb_baseline \
-  -n 200
-
-# Evaluate multiple checkpoints in a directory
-python scripts/eval_policy.py sim \
-  -c output/my_experiment/checkpoints/ \
-  -o output/eval/my_experiment \
-  -n 200
-```
-
-**Key Parameters:**
-
-- `-c, --checkpoint`: Path to checkpoint file (`.ckpt`) or directory of checkpoints
-- `-o, --output_dir`: Output directory for evaluation results
-- `-n, --num_episodes`: Number of episodes to evaluate (default: 200)
-
-### Real-World
-
-See the [Real-World Guide](real_world.md#policy-evaluation) for complete real-world evaluation workflow including robot setup, safety protocols, and interactive controls.
-
-```bash
-python modular_policy/workspace/eval_policy_real.py \
-  -i output/checkpoints/policy.ckpt \
-  -o output/eval_results/
-```
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

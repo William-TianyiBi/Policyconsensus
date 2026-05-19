@@ -32,6 +32,15 @@ demo_data_raw/
 *~
 .cache/
 .pytest_cache/
+.mypy_cache/
+wandb/
+**/wandb/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/manip_policy.log
+**/resume_training_helper.log
+output/eval_results/
 
 # Environment files
 .env

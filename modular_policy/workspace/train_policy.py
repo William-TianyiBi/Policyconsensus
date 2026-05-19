@@ -60,8 +60,11 @@ class TrainPolicyWorkspace(BaseWorkspace):
         self.global_step = 0
         self.epoch = 0
 
-        # cuda kernel tuning
-        # torch.backends.cudnn.benchmark = cfg.training.cuda_kernel_tuning
+        # cuda kernel tuning - 优化CUDA卷积操作，提高训练速度
+        if cfg.training.get('cuda_kernel_tuning', False):
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.deterministic = False
+            print("[Training] CUDA kernel tuning enabled (cudnn.benchmark=True)")
 
     def run(self):
         cfg = copy.deepcopy(self.cfg)
@@ -121,19 +124,32 @@ class TrainPolicyWorkspace(BaseWorkspace):
             assert isinstance(env_runner, BaseRunner)
 
         # configure logging
-        wandb_run = wandb.init(
-            dir=str(self.output_dir),
-            config=OmegaConf.to_container(cfg, resolve=True),
-            **cfg.logging
-        )
-        # wandb.config.update(
-        #     {
-        #         "output_dir": self.output_dir,
-        #     }
-        # )
-        wandb.config.update({
-            "output_dir": self.output_dir,
-        }, allow_val_change=True)
+        wandb_disabled = os.environ.get('WANDB_DISABLED', 'false').lower() in ('true', '1', 'yes')
+        if wandb_disabled:
+            print("\n" + "="*80)
+            print("⚠️  [W&B] W&B logging is disabled (WANDB_DISABLED=true)")
+            print("="*80 + "\n")
+            os.environ['WANDB_MODE'] = 'disabled'
+
+        try:
+            wandb_run = wandb.init(
+                dir=str(self.output_dir),
+                config=OmegaConf.to_container(cfg, resolve=True),
+                mode='disabled' if wandb_disabled else cfg.logging.get('mode', 'online'),
+                **{k: v for k, v in cfg.logging.items() if k != 'mode'}
+            )
+            if not wandb_disabled:
+                wandb.config.update(
+                    {
+                        "output_dir": self.output_dir,
+                    },
+                    allow_val_change=True,
+                )
+        except Exception as e:
+            print(f"\n⚠️  [W&B] Failed to initialize W&B: {e}")
+            print("   Continuing training without W&B logging...\n")
+            wandb_run = None
+            os.environ['WANDB_MODE'] = 'disabled'
 
         # configure checkpoint
         topk_manager = TopKCheckpointManager(
@@ -143,10 +159,16 @@ class TrainPolicyWorkspace(BaseWorkspace):
 
         # device transfer
         device = torch.device(cfg.training.device)
+        print(f"[Device] Moving model to {device}")
         self.model.to(device)
+        # Verify model is on GPU
+        if device.type == 'cuda':
+            model_params = next(self.model.parameters())
+            print(f"[Device] Model device: {model_params.device}, GPU memory allocated: {torch.cuda.memory_allocated(device) / 1024**2:.2f} MiB")
         if self.ema_model is not None:
             self.ema_model.to(device)
         optimizer_to(self.optimizer, device)
+        print(f"[Device] Model and optimizer moved to {device}")
 
         # save batch for sampling
         train_sampling_batch = None
@@ -177,8 +199,22 @@ class TrainPolicyWorkspace(BaseWorkspace):
                     for batch_idx, batch in enumerate(tepoch):
                         if train_sampling_batch is None:
                             train_sampling_batch = batch
-                        # device transfer
-                        batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
+                        # device transfer - use non_blocking=True for async transfer
+                        # This allows CPU to continue processing next batch while GPU transfers
+                        # dict_apply handles nested dicts (batch has 'obs' and 'action' keys)
+                        batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True) if isinstance(x, torch.Tensor) else x)
+                        
+                        # Debug: Check GPU memory usage on first batch
+                        if batch_idx == 0 and device.type == 'cuda':
+                            gpu_mem = torch.cuda.memory_allocated(device) / 1024**2
+                            print(f"[Device] After batch transfer - GPU memory allocated: {gpu_mem:.2f} MiB")
+                            # Check if batch data is on GPU
+                            if 'obs' in batch and isinstance(batch['obs'], dict):
+                                first_obs_key = next(iter(batch['obs'].keys()))
+                                first_obs_tensor = batch['obs'][first_obs_key]
+                                print(f"[Device] Batch obs['{first_obs_key}'] device: {first_obs_tensor.device}, shape: {first_obs_tensor.shape}")
+                            if 'action' in batch:
+                                print(f"[Device] Batch action device: {batch['action'].device}, shape: {batch['action'].shape}")
 
                         # compute loss
                         raw_loss = self.model.compute_loss(batch)
@@ -209,7 +245,8 @@ class TrainPolicyWorkspace(BaseWorkspace):
                         is_last_batch = (batch_idx == (len(train_dataloader)-1))
                         if not is_last_batch:
                             # log of last step is combined with validation and rollout
-                            wandb_run.log(step_log, step=self.global_step)
+                            if wandb_run is not None:
+                                wandb_run.log(step_log, step=self.global_step)
                             json_logger.log(step_log)
                             self.global_step += 1
 
@@ -245,7 +282,7 @@ class TrainPolicyWorkspace(BaseWorkspace):
                             for batch_idx, batch in enumerate(tepoch):
                                 if test_sampling_batch is None:
                                     test_sampling_batch = batch
-                                batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
+                                batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True) if isinstance(x, torch.Tensor) else x)
                                 loss = self.model.compute_loss(batch)
                                 val_losses.append(loss)
                                 if (cfg.training.max_val_steps is not None) \
@@ -264,7 +301,7 @@ class TrainPolicyWorkspace(BaseWorkspace):
                             ('test_action_mse', test_sampling_batch)
                         ]:
                             if sample_batch is not None:
-                                batch = dict_apply(sample_batch, lambda x: x.to(device, non_blocking=True))
+                                batch = dict_apply(sample_batch, lambda x: x.to(device, non_blocking=True) if isinstance(x, torch.Tensor) else x)
                                 obs_dict = batch['obs']
                                 gt_action = batch['action']
                                 result = policy.predict_action(obs_dict)
@@ -286,10 +323,12 @@ class TrainPolicyWorkspace(BaseWorkspace):
                             del mse
                 
                 # checkpoint
+                # Save latest checkpoint every epoch (if enabled)
+                if cfg.checkpoint.save_last_ckpt:
+                    self.save_checkpoint()
+                
+                # Save top-k checkpoints and snapshots only at checkpoint_every intervals
                 if (self.epoch % cfg.training.checkpoint_every) == 0:
-                    # checkpointing
-                    if cfg.checkpoint.save_last_ckpt:
-                        self.save_checkpoint()
                     if cfg.checkpoint.save_last_snapshot:
                         self.save_snapshot()
 
@@ -313,7 +352,8 @@ class TrainPolicyWorkspace(BaseWorkspace):
 
                 # end of epoch
                 # log of last step is combined with validation and rollout
-                wandb_run.log(step_log, step=self.global_step)
+                if wandb_run is not None:
+                    wandb_run.log(step_log, step=self.global_step)
                 json_logger.log(step_log)
                 self.global_step += 1
                 self.epoch += 1

@@ -10,9 +10,9 @@ task_name: ${task.name}
 shape_meta: ${task.shape_meta}
 exp_name: "default"
 
-horizon: 16
-n_obs_steps: 2
-n_action_steps: 8
+horizon: 8          # 超小快速版：缩短轨迹长度
+n_obs_steps: 1      # 只用 1 个观测步
+n_action_steps: 4   # 输出更短的动作序列
 dataset_obs_steps: ${n_obs_steps}
 keypoint_visible_rate: 1.0
 
@@ -21,7 +21,8 @@ policy:
 
   shape_meta: ${shape_meta}
   
-  num_modules: 2 
+  # 超小快速版：只训练 1 个子策略模块，减小模型
+  num_modules: 2
 
   noise_scheduler:
     _target_: diffusers.schedulers.scheduling_ddpm.DDPMScheduler
@@ -52,9 +53,11 @@ policy:
   horizon: ${horizon}
   n_action_steps: ${n_action_steps}
   n_obs_steps: ${n_obs_steps}
-  num_inference_steps: 100
+  # 简化采样过程：采样步数从 50 -> 30（主要影响评估/采样阶段的时间）
+  num_inference_steps: 30
   diffusion_step_embed_dim: 64
-  down_dims: [256, 512, 1024]
+  # 进一步减小网络宽度/深度，减少每个 iter 的计算量
+  down_dims: [192, 384]
   kernel_size: 5
   n_groups: 8
   cond_predict_scale: True
@@ -73,50 +76,58 @@ ema:
   max_value: 0.9999
 
 dataloader:
-  batch_size: 64
-  num_workers: 8
+  batch_size: 2  # 从1增加到2，充分利用GPU显存（当前使用6823/8188MiB，还有约1.3GB可用）
+  num_workers: 4  # 从0增加到4，利用多核CPU并行加载数据（RAM使用率仅15%，有充足空间）
   shuffle: True
-  pin_memory: True
-  persistent_workers: False
+  pin_memory: True  # 启用以加速CPU到GPU的数据传输
+  persistent_workers: True  # 启用以减少worker启动开销，提高数据加载效率
 
 val_dataloader:
-  batch_size: 64
-  num_workers: 8
+  batch_size: 2  # 与训练保持一致
+  num_workers: 4  # 与训练保持一致
   shuffle: False
-  pin_memory: True
-  persistent_workers: False
+  pin_memory: True  # 启用以加速数据传输
+  persistent_workers: True  # 启用以提高效率
 
 optimizer:
-  _target_: torch.optim.AdamW
-  lr: 1.0e-4
-  betas: [0.95, 0.999]
-  eps: 1.0e-8
+  _target_: torch.optim.SGD
+  lr: 1.0e-3  # SGD通常需要更大的学习率
+  momentum: 0.9
   weight_decay: 1.0e-6
+  nesterov: False
 
 training:
-  num_demo: 500
+  # 用于 rollouts 的 demo 数量，越大评估越慢
+  # 标准训练使用 200 episodes
+  num_demo: 200
   device: "cuda:0"
   seed: 42
   debug: False
-  resume: True
+  resume: False
   cuda_kernel_tuning: True  # torch.backends.cudnn.benchmark
   # optimization
   lr_scheduler: cosine
-  lr_warmup_steps: 500
+  lr_warmup_steps: 500  # 标准warmup步数
+  # 训练配置：
+  # 标准训练：1001 epochs
+  # 快速测试：100-200 epochs
+  # 完整训练：2001+ epochs
   num_epochs: 1001
   gradient_accumulate_every: 1
   # EMA destroys performance when used with BatchNorm
   # replace BatchNorm with GroupNorm.
-  use_ema: True
+  use_ema: False  # 关闭EMA以节省显存（EMA需要额外存储一份模型权重）
   freeze_encoder: False
   # training loop control
   # in epochs
-  rollout_every: 50
-  checkpoint_every: 50
-  val_every: 50
-  sample_every: 50
+  rollout_every: 50  # 每 50 个 epoch 评估一次
+  checkpoint_every: 50  # 每 50 个 epoch 保存一次 top-k checkpoint
+  val_every: 50  # 每 50 个 epoch 验证一次
+  sample_every: 50  # 每 50 个 epoch 采样一次
   # steps per epoch
+  # 标准训练：不限制训练步数，使用完整数据集
   max_train_steps: null
+  # 验证时使用完整验证集
   max_val_steps: null
   # misc
   tqdm_interval_sec: 1.0

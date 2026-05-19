@@ -223,8 +223,15 @@ class RouterCond(ModuleAttrMixin):
         router_context_cond_only: bool = False,
         temperature: float = 1.0,
         use_shared_expert: bool = False,
+        enable_tactile_aware: bool = True,
+        tactile_boost_factor: float = 1.5,
     ):
-        """Initialize the RouterCond module."""
+        """Initialize the RouterCond module.
+        
+        Args:
+            enable_tactile_aware: 是否启用触觉感知机制
+            tactile_boost_factor: 触觉信息的增强因子，用于提高触觉相关token的路由概率
+        """
         super().__init__()
         self.num_experts = num_experts
         self.top_k = top_k
@@ -234,9 +241,30 @@ class RouterCond(ModuleAttrMixin):
         self.use_shared_expert = use_shared_expert
         self.cond_router = cond_router
         self.router_context_cond_only = router_context_cond_only
+        self.enable_tactile_aware = enable_tactile_aware
+        self.tactile_boost_factor = tactile_boost_factor
 
         self.router = self._create_router(hidden_states, cond_dim)
         self.logits = None
+        
+        # 触觉感知机制：检测和增强触觉特征
+        if self.enable_tactile_aware:
+            # 触觉特征检测器：从条件信息中识别触觉特征
+            if self.cond_router:
+                tactile_input_dim = cond_dim if self.router_context_cond_only else hidden_states + cond_dim
+            else:
+                tactile_input_dim = hidden_states
+            
+            # 轻量级触觉特征检测网络
+            self.tactile_detector = nn.Sequential(
+                nn.Linear(tactile_input_dim, tactile_input_dim // 4),
+                nn.ReLU(),
+                nn.Linear(tactile_input_dim // 4, 1),
+                nn.Sigmoid()  # 输出0-1之间的值，表示触觉信息的重要性
+            )
+            
+            # 触觉增强权重：可学习的参数，用于动态调整触觉相关expert的权重
+            self.tactile_expert_weights = nn.Parameter(torch.ones(num_experts) * 1.0)
 
     def _create_router(self, hidden_states: int, cond_dim: int) -> nn.Module:
         """Create the router MLP based on the configuration."""
@@ -256,18 +284,23 @@ class RouterCond(ModuleAttrMixin):
     def forward(self, inputs: torch.Tensor, cond: Optional[torch.Tensor] = None):
         """Forward pass of the router."""
         input_shape = inputs.size()
-        logits = self._compute_logits(inputs, cond)
-        probs = self._compute_probabilities(logits)
+        logits, router_inputs = self._compute_logits(inputs, cond)
+        probs = self._compute_probabilities(logits, router_inputs)
         router_mask, top_k_indices, router_probs = self._select_experts(probs, input_shape)
         return router_mask, top_k_indices, router_probs, probs.view(*input_shape[:-1], -1)
 
-    def _compute_logits(self, inputs: torch.Tensor, cond: Optional[torch.Tensor]) -> torch.Tensor:
-        """Compute logits based on inputs and conditional information."""
+    def _compute_logits(self, inputs: torch.Tensor, cond: Optional[torch.Tensor]) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+        """Compute logits based on inputs and conditional information.
+        
+        Returns:
+            logits: 路由logits
+            router_inputs: 用于触觉检测的输入（如果启用触觉感知）
+        """
         if self.cond_router:
             return self._compute_cond_logits(inputs, cond)
         return self._compute_uncond_logits(inputs)
 
-    def _compute_cond_logits(self, inputs: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+    def _compute_cond_logits(self, inputs: torch.Tensor, cond: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute logits for conditional routing."""
         if cond.shape[-2] != inputs.shape[-2]:
             cond = einops.repeat(cond, 'b t d -> b (t n) d', n=int(inputs.shape[-2] / cond.shape[-2]))
@@ -278,18 +311,37 @@ class RouterCond(ModuleAttrMixin):
             router_inputs = torch.cat([inputs, cond], dim=-1).reshape(-1, inputs.size(-1) + cond.size(-1))
 
         logits = self.router(router_inputs)
-        return logits
+        return logits, router_inputs
 
-    def _compute_uncond_logits(self, inputs: torch.Tensor) -> torch.Tensor:
+    def _compute_uncond_logits(self, inputs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Compute logits for unconditional routing."""
-        return self.router(inputs.reshape(-1, inputs.size(-1)))
+        router_inputs = inputs.reshape(-1, inputs.size(-1))
+        logits = self.router(router_inputs)
+        return logits, router_inputs
 
-    def _compute_probabilities(self, logits: torch.Tensor) -> torch.Tensor:
-        """Compute probabilities from logits."""
+    def _compute_probabilities(self, logits: torch.Tensor, router_inputs: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """Compute probabilities from logits with tactile-aware enhancement."""
         logits = (logits - logits.max(dim=-1, keepdim=True).values) / self.temperature
         self.logits = logits
 
         probs = torch.softmax(logits, dim=-1)
+        
+        # 触觉感知增强：如果检测到触觉信息，增强相关expert的概率
+        if self.enable_tactile_aware and router_inputs is not None:
+            # 检测触觉信息的重要性
+            tactile_importance = self.tactile_detector(router_inputs)  # (B*T, 1)
+            tactile_importance = tactile_importance.view(-1, 1)  # 确保形状正确
+            
+            # 将触觉重要性扩展到所有experts
+            # 使用可学习的expert权重来调整每个expert对触觉的敏感度
+            tactile_boost = 1.0 + (tactile_importance * self.tactile_boost_factor - 1.0) * torch.softmax(
+                self.tactile_expert_weights.unsqueeze(0), dim=-1
+            )  # (B*T, num_experts)
+            
+            # 应用触觉增强：对logits进行加权调整
+            enhanced_logits = logits + torch.log(tactile_boost + 1e-9)
+            probs = torch.softmax(enhanced_logits, dim=-1)
+        
         probs = torch.clamp(probs, min=1e-9, max=1-1e-9)
 
         self._validate_probabilities(probs)
@@ -382,6 +434,8 @@ class NoiseBlockMoE(ModuleAttrMixin):
             use_shared_expert: bool = False,
             identity_expert: bool = False,
             attn_arg: str = 'causal',
+            enable_tactile_aware: bool = True,
+            tactile_boost_factor: float = 1.5,
         ):
         assert not identity_expert, "deprecated identity_expert"
         super().__init__()
@@ -436,6 +490,8 @@ class NoiseBlockMoE(ModuleAttrMixin):
             normalize=router_normalize,
             cond_router=cond_router,
             router_context_cond_only=router_context_cond_only,
+            enable_tactile_aware=enable_tactile_aware,
+            tactile_boost_factor=tactile_boost_factor,
         )
 
         self.experts = nn.ModuleDict(
@@ -557,6 +613,8 @@ class MoDEDiT(ModuleAttrMixin):
         router_normalize: bool = True,
         use_shared_expert: bool = False,
         use_argmax: bool = False,
+        enable_tactile_aware: bool = True,
+        tactile_boost_factor: float = 1.5,
     ):
         super().__init__()
 
@@ -596,6 +654,8 @@ class MoDEDiT(ModuleAttrMixin):
                 use_shared_expert=use_shared_expert,
                 use_argmax=use_argmax,
                 attn_arg='causal',
+                enable_tactile_aware=enable_tactile_aware,
+                tactile_boost_factor=tactile_boost_factor,
             ) for _ in range(n_layer)
         ])
 

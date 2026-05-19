@@ -82,6 +82,10 @@ class BaseWorkspace:
 
         for key, value in payload['state_dicts'].items():
             if key not in exclude_keys:
+                # Skip if the key doesn't exist in workspace (e.g., scaler might not be initialized during eval)
+                if key not in self.__dict__:
+                    print(f"Warning: Skipping '{key}' - not found in workspace (this is normal for evaluation)")
+                    continue
                 # Check if it's an optimizer (doesn't support strict parameter)
                 if hasattr(self.__dict__[key], 'param_groups'):
                     self.__dict__[key].load_state_dict(value, **kwargs)

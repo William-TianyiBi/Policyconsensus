@@ -10,7 +10,21 @@ from typing import Optional
 
 
 def load_dino_model(name: str = 'dinov2_vits14'):
-    dino_model = torch.hub.load('facebookresearch/dinov2', name)
+    # Use force_reload=False and trust_repo=True to avoid network connection issues
+    # This will use cached model if available
+    try:
+        dino_model = torch.hub.load('facebookresearch/dinov2', name, force_reload=False, trust_repo=True)
+    except Exception as e:
+        # If network fails, try loading from cache directly
+        print(f"Warning: Failed to load DINO model from hub: {e}")
+        print("Attempting to load from cache...")
+        import os
+        cache_dir = os.path.expanduser('~/.cache/torch/hub/facebookresearch_dinov2_main')
+        if os.path.exists(cache_dir):
+            # Load from local cache
+            dino_model = torch.hub.load('facebookresearch/dinov2', name, source='local', force_reload=False)
+        else:
+            raise RuntimeError(f"Cannot load DINO model: network failed and no local cache found. Error: {e}")
     dino_model.eval()
     return dino_model
 

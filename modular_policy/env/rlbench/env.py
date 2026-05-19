@@ -162,7 +162,50 @@ class RlbenchEnv(gymnasium.Env):
         self.recording_camera.set_render_mode(RenderMode.OPENGL3)
 
         # setup gym spaces 
-        _, obs = self.task_env.reset()
+        # 尝试reset任务，如果失败则重试（针对有路径规划API问题的任务）
+        # 需要重试的任务列表（包括已知有问题的任务和open_box，因为CoppeliaSim环境可能不稳定）
+        problematic_tasks = {
+            'toilet_seat_up', 
+            'open_drawer', 
+            'take_umbrella_out_of_umbrella_stand',
+            'open_box'  # 即使open_box通常可以工作，但在某些情况下也可能失败，添加重试机制
+        }
+        max_retries = 3 if task_name in problematic_tasks else 3  # 所有任务都重试3次，提高成功率
+        retry_count = 0
+        last_error = None
+        
+        while retry_count < max_retries:
+            try:
+                # 每次重试使用不同的seed来改变随机初始化
+                if retry_count > 0 and seed is not None:
+                    retry_seed = seed + retry_count * 1000
+                    super().reset(seed=retry_seed)
+                    np.random.seed(retry_seed)
+                    print(f"[重试 {retry_count}/{max_retries}] 任务 '{task_name}' 使用新的seed: {retry_seed}")
+                _, obs = self.task_env.reset()
+                if retry_count > 0:
+                    print(f"[成功] 任务 '{task_name}' 在第 {retry_count + 1} 次尝试后成功初始化")
+                break  # 成功，退出循环
+            except RuntimeError as e:
+                last_error = e
+                if "V-REP side" in str(e) or "Return value: -1" in str(e):
+                    retry_count += 1
+                    print(f"[失败] 任务 '{task_name}' 第 {retry_count} 次尝试失败: {str(e)[:100]}")
+                    if retry_count < max_retries:
+                        # 继续重试
+                        print(f"[重试] 准备进行第 {retry_count + 1} 次尝试（共 {max_retries} 次）...")
+                        continue
+                    else:
+                        # 重试次数用完，抛出错误
+                        raise RuntimeError(
+                            f"任务 '{task_name}' 初始化失败（路径规划API错误）。"
+                            f"已尝试 {max_retries} 次（包括初始尝试），均失败。"
+                            f"这可能是CoppeliaSim版本兼容性问题。"
+                            f"原始错误: {e}"
+                        ) from e
+                else:
+                    # 其他类型的错误，直接抛出
+                    raise
         sample_obs_dict = self._extact_obs(obs)
         self.observation_space = gymnasium.spaces.Dict({
             key: gymnasium.spaces.Box(
@@ -263,7 +306,49 @@ class RlbenchEnv(gymnasium.Env):
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         np.random.seed(seed)
-        description, obs = self.task_env.reset()
+        
+        # 需要重试的任务列表（包括已知有问题的任务和open_box，因为CoppeliaSim环境可能不稳定）
+        problematic_tasks = {
+            'toilet_seat_up', 
+            'open_drawer', 
+            'take_umbrella_out_of_umbrella_stand',
+            'open_box'  # 即使open_box通常可以工作，但在某些情况下也可能失败，添加重试机制
+        }
+        max_retries = 3 if self.task_name in problematic_tasks else 3  # 所有任务都重试3次，提高成功率
+        retry_count = 0
+        last_seed = seed
+        
+        while retry_count < max_retries:
+            try:
+                # 每次重试使用不同的seed来改变随机初始化
+                if retry_count > 0:
+                    retry_seed = (last_seed if last_seed is not None else 0) + retry_count * 1000
+                    super().reset(seed=retry_seed)
+                    np.random.seed(retry_seed)
+                    print(f"[重试 {retry_count}/{max_retries}] 任务 '{self.task_name}' reset使用新的seed: {retry_seed}")
+                description, obs = self.task_env.reset()
+                if retry_count > 0:
+                    print(f"[成功] 任务 '{self.task_name}' reset在第 {retry_count + 1} 次尝试后成功")
+                break  # 成功，退出循环
+            except RuntimeError as e:
+                if "V-REP side" in str(e) or "Return value: -1" in str(e):
+                    retry_count += 1
+                    print(f"[失败] 任务 '{self.task_name}' reset第 {retry_count} 次尝试失败: {str(e)[:100]}")
+                    if retry_count < max_retries:
+                        # 继续重试
+                        print(f"[重试] 准备进行第 {retry_count + 1} 次尝试（共 {max_retries} 次）...")
+                        continue
+                    else:
+                        # 重试次数用完，抛出错误
+                        raise RuntimeError(
+                            f"任务 '{self.task_name}' 的reset失败（路径规划API错误）。"
+                            f"已尝试 {max_retries} 次（包括初始尝试），均失败。"
+                            f"这可能是CoppeliaSim版本兼容性问题。"
+                            f"原始错误: {e}"
+                        ) from e
+                else:
+                    # 其他类型的错误，直接抛出
+                    raise
         self.cur_step = 0
         self.done = False
         return self._extact_obs(obs), {'text_description': description}

@@ -42,7 +42,25 @@ def is_multitask(task_name: str) -> bool:
 
 def get_subtasks(task_name: str) -> List[str]:
     if is_multitask(task_name):
-        return MT_TASKS[task_name]
+        subtasks = MT_TASKS[task_name]
+        # 过滤掉已知有问题的任务（路径规划API失败）
+        # 这些任务在CoppeliaSim 4.1.0上无法正常工作
+        # 测试结果显示只有 open_box 可以正常工作
+        problematic_tasks = {
+            'toilet_seat_up', 
+            'open_drawer', 
+            'take_umbrella_out_of_umbrella_stand'
+        }
+        filtered_subtasks = [t for t in subtasks if t not in problematic_tasks]
+        if filtered_subtasks != subtasks:
+            import warnings
+            removed = set(subtasks) - set(filtered_subtasks)
+            warnings.warn(
+                f"已过滤掉有问题的任务: {removed}。"
+                f"这些任务在CoppeliaSim 4.1.0上路径规划API调用失败。"
+                f"将使用剩余的任务: {filtered_subtasks}"
+            )
+        return filtered_subtasks if filtered_subtasks else subtasks  # 如果全部被过滤，至少返回原始列表
     else:
         return [task_name]
 

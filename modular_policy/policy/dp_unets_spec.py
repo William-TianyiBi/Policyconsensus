@@ -15,6 +15,142 @@ from typing import List, Dict, Optional, Tuple
 """
 formulation: A ~ Π Pi(A | Mi) via energy-based composition and Mi is ith sensory modality
 """
+
+
+class TactileAwareWeightPredictor(nn.Module):
+    """
+    触觉感知的权重预测网络。
+    该网络能够识别触觉特征，并在需要时给予更高的权重。
+    """
+    def __init__(
+        self,
+        global_cond_dim: int,
+        num_models: int,
+        obs_config: Dict,
+        obs_feature_dim: Dict,
+        n_obs_steps: int,
+        tactile_boost_factor: float = 2.0,
+    ):
+        super().__init__()
+        self.global_cond_dim = global_cond_dim
+        self.num_models = num_models
+        self.obs_config = obs_config
+        self.obs_feature_dim = obs_feature_dim
+        self.n_obs_steps = n_obs_steps
+        self.tactile_boost_factor = tactile_boost_factor
+        
+        # 计算触觉特征的维度
+        tactile_keys = [key for key in obs_config.get('tactile', [])]
+        self.tactile_feature_dim = sum(obs_feature_dim.get(key, 0) for key in tactile_keys) * n_obs_steps
+        self.non_tactile_feature_dim = global_cond_dim - self.tactile_feature_dim
+        
+        # 触觉特征处理分支：专门处理触觉信息
+        if self.tactile_feature_dim > 0:
+            self.tactile_branch = nn.Sequential(
+                nn.Linear(self.tactile_feature_dim, self.tactile_feature_dim),
+                nn.ReLU(),
+                nn.Linear(self.tactile_feature_dim, self.tactile_feature_dim // 2),
+                nn.ReLU(),
+            )
+            tactile_output_dim = self.tactile_feature_dim // 2
+        else:
+            self.tactile_branch = None
+            tactile_output_dim = 0
+        
+        # 非触觉特征处理分支
+        if self.non_tactile_feature_dim > 0:
+            self.non_tactile_branch = nn.Sequential(
+                nn.Linear(self.non_tactile_feature_dim, self.non_tactile_feature_dim),
+                nn.ReLU(),
+                nn.Linear(self.non_tactile_feature_dim, self.non_tactile_feature_dim // 2),
+                nn.ReLU(),
+            )
+            non_tactile_output_dim = self.non_tactile_feature_dim // 2
+        else:
+            self.non_tactile_branch = None
+            non_tactile_output_dim = 0
+        
+        # 融合层：将触觉和非触觉特征融合
+        fusion_dim = tactile_output_dim + non_tactile_output_dim
+        if fusion_dim == 0:
+            fusion_dim = global_cond_dim  # 回退到原始维度
+        
+        # 触觉重要性检测器：判断当前输入中触觉信息的重要性
+        if self.tactile_feature_dim > 0:
+            self.tactile_importance_detector = nn.Sequential(
+                nn.Linear(self.tactile_feature_dim, self.tactile_feature_dim // 4),
+                nn.ReLU(),
+                nn.Linear(self.tactile_feature_dim // 4, 1),
+                nn.Sigmoid(),  # 输出0-1之间的重要性分数
+            )
+        else:
+            self.tactile_importance_detector = None
+        
+        # 最终权重预测层
+        self.fusion_layer = nn.Sequential(
+            nn.Linear(fusion_dim, global_cond_dim),
+            nn.ReLU(),
+            nn.Linear(global_cond_dim, num_models),
+        )
+        
+    def forward(self, global_cond: torch.Tensor, features: Optional[Dict[str, torch.Tensor]] = None) -> torch.Tensor:
+        """
+        Args:
+            global_cond: (B, global_cond_dim) 全局条件特征
+            features: 可选的原始特征字典，用于分离触觉和非触觉特征
+        Returns:
+            weights: (B, num_models) 模型权重
+        """
+        B = global_cond.shape[0]
+        
+        # 如果提供了原始特征，尝试分离触觉和非触觉特征
+        if features is not None and self.tactile_feature_dim > 0:
+            # 提取触觉特征
+            tactile_keys = [key for key in self.obs_config.get('tactile', [])]
+            tactile_features = []
+            non_tactile_features = []
+            
+            for key, feat in features.items():
+                if 'tactile' in key.lower() and key in tactile_keys:
+                    tactile_features.append(feat)
+                else:
+                    non_tactile_features.append(feat)
+            
+            if tactile_features:
+                tactile_cond = torch.cat(tactile_features, dim=-1)  # (B, tactile_feature_dim)
+                # 检测触觉重要性
+                tactile_importance = self.tactile_importance_detector(tactile_cond)  # (B, 1)
+                
+                # 处理触觉特征（应用重要性加权）
+                tactile_processed = self.tactile_branch(tactile_cond * (1.0 + tactile_importance * self.tactile_boost_factor))
+            else:
+                tactile_processed = None
+                tactile_importance = torch.zeros(B, 1, device=global_cond.device)
+            
+            if non_tactile_features:
+                non_tactile_cond = torch.cat(non_tactile_features, dim=-1)  # (B, non_tactile_feature_dim)
+                non_tactile_processed = self.non_tactile_branch(non_tactile_cond)
+            else:
+                non_tactile_processed = None
+            
+            # 融合特征
+            fusion_parts = []
+            if tactile_processed is not None:
+                fusion_parts.append(tactile_processed)
+            if non_tactile_processed is not None:
+                fusion_parts.append(non_tactile_processed)
+            
+            if fusion_parts:
+                fused = torch.cat(fusion_parts, dim=-1)
+            else:
+                fused = global_cond  # 回退到原始特征
+        else:
+            # 如果没有提供原始特征，使用全局特征（保持向后兼容）
+            fused = global_cond
+        
+        # 预测权重
+        weights = self.fusion_layer(fused)
+        return weights
 class DiffusionUnetsPolicy(DiffusionUnetsBase):
     def __init__(self, 
         shape_meta: dict,
@@ -32,7 +168,7 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
         cond_predict_scale: bool = True,
         composition_strategy: str = "soft_gating",  # Options: soft_gating, hard_routing, topk_moe
         topk: int = 2,  # Only used for top-k MoE
-        # parameters passed to step
+        # parameters pa ssed to step
         **kwargs
     ):
         super().__init__()
@@ -42,7 +178,10 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
         #     for obs_encoder in obs_encoders 
         #     for modality in obs_encoder.modalities()
         # ]))
-        preferred_order = ['rgb', 'depth', 'pointcloud', 'dino_pointcloud']
+
+
+        # 定义一个偏好 - 将tactile放在前面以提高注意力
+        preferred_order = ['tactile', 'rgb', 'depth', 'pointcloud', 'dino_pointcloud']
         modalities_set = {
             modality
             for encoder in obs_encoders
@@ -107,11 +246,15 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
         # create weight prediction network, output numbers between -1 and 1
         obs_feature_dim = sum(obs_feature_dim.values())
         global_cond_dim = obs_feature_dim * n_obs_steps
-        weight_predictor = nn.Sequential(
-            nn.Linear(global_cond_dim, global_cond_dim),
-            nn.ReLU(),
-            nn.Linear(global_cond_dim, len(models)),
-            # nn.Tanh()
+        
+        # 增强的权重预测网络，带有触觉感知机制
+        # 使用更深的网络和触觉特征分离处理
+        weight_predictor = TactileAwareWeightPredictor(
+            global_cond_dim=global_cond_dim,
+            num_models=len(models),
+            obs_config=obs_config,
+            obs_feature_dim=obs_feature_dim,
+            n_obs_steps=n_obs_steps,
         )
 
         self.modalities = modalities
@@ -252,7 +395,11 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
             else:
                 raise ValueError(f"Unknown strategy: {self.composition_strategy}")
 
-            trajectory = scheduler.step(pred, t, trajectory, generator=generator, **kwargs).prev_sample                
+            # Filter out unsupported kwargs for scheduler.step
+            # scheduler.step only accepts: model_output, timestep, sample, generator, return_dict
+            supported_kwargs = {k: v for k, v in kwargs.items() 
+                              if k in ['return_dict']}  # Add other supported params if needed
+            trajectory = scheduler.step(pred, t, trajectory, generator=generator, **supported_kwargs).prev_sample                
                 
                 
         return trajectory
@@ -279,8 +426,34 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
         ]
 
 
-        global_cond = torch.cat(list(features.values()), dim=-1)
+        # 使用触觉感知的权重预测器
+        # 加权拼接特征：给触觉特征更高权重以提高注意力
+        tactile_weight = 2.0  # 触觉特征权重倍数
+        weighted_features = []
+        for key, feat in features.items():
+            if 'tactile' in key.lower():
+                weighted_features.append(feat * tactile_weight)
+            else:
+                weighted_features.append(feat)
+        global_cond = torch.cat(weighted_features, dim=-1)
         weights = self.weight_predictor(global_cond).transpose(0, 1)
+
+        # 提高触觉注意力：在softmax之前添加触觉偏置
+        # 找到触觉相关的策略模块索引
+        tactile_module_indices = []
+        for i, modality in enumerate(self.modalities):
+            if modality != 'robot_state' and 'tactile' in modality.lower():
+                # 该模态对应的所有策略模块
+                for j in range(self.num_modules):
+                    module_idx = i * self.num_modules + j
+                    if module_idx < len(self.models):
+                        tactile_module_indices.append(module_idx)
+        
+        # 应用触觉偏置（可调参数，值越大触觉权重越高）
+        tactile_bias = 1.5  # 建议范围: 0.5 - 3.0
+        if tactile_module_indices:
+            for idx in tactile_module_indices:
+                weights[idx] += tactile_bias
 
         # self.log_weights(weights)
         # print(
@@ -339,7 +512,15 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
             for modality in self.modalities if modality != "robot_state"
         ]
 
-        global_cond = torch.cat(list(features.values()), dim=-1)
+        # 加权拼接特征：给触觉特征更高权重以提高注意力
+        tactile_weight = 2.0  # 触觉特征权重倍数
+        weighted_features = []
+        for key, feat in features.items():
+            if 'tactile' in key.lower():
+                weighted_features.append(feat * tactile_weight)
+            else:
+                weighted_features.append(feat)
+        global_cond = torch.cat(weighted_features, dim=-1)
 
         noise = torch.randn(trajectory.shape, device=trajectory.device)
         timesteps = torch.randint(
@@ -349,7 +530,28 @@ class DiffusionUnetsPolicy(DiffusionUnetsBase):
         noisy_trajectory = self.noise_scheduler.add_noise(
             trajectory, noise, timesteps)
         
-        weights = self.weight_predictor(global_cond).transpose(0, 1)
+        # 如果权重预测器支持特征分离，传递原始特征
+        if isinstance(self.weight_predictor, TactileAwareWeightPredictor):
+            weights = self.weight_predictor(global_cond, features=features).transpose(0, 1)
+        else:
+            weights = self.weight_predictor(global_cond).transpose(0, 1)
+        
+        # 提高触觉注意力：在softmax之前添加触觉偏置（训练时也应用）
+        # 找到触觉相关的策略模块索引
+        tactile_module_indices = []
+        for i, modality in enumerate(self.modalities):
+            if modality != 'robot_state' and 'tactile' in modality.lower():
+                # 该模态对应的所有策略模块
+                for j in range(self.num_modules):
+                    module_idx = i * self.num_modules + j
+                    if module_idx < len(self.models):
+                        tactile_module_indices.append(module_idx)
+        
+        # 应用触觉偏置（可调参数，值越大触觉权重越高）
+        tactile_bias = 1.5  # 建议范围: 0.5 - 3.0
+        if tactile_module_indices:
+            for idx in tactile_module_indices:
+                weights[idx] += tactile_bias
 
         # self.log_weights(weights)
         # if self.num_weights_log % 500 == 0:

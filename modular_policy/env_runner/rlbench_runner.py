@@ -155,6 +155,11 @@ class RlbenchParallelRunner(BaseRunner):
                 env.reset(seed=seed)
             env_init_fn_dills.append(dill.dumps(init_fn))
 
+        # Adjust n_parallel_envs if we have fewer tasks than requested
+        if len(env_fns) < n_parallel_envs:
+            print(f"Warning: Only {len(env_fns)} tasks available, reducing n_parallel_envs from {n_parallel_envs} to {len(env_fns)}")
+            n_parallel_envs = len(env_fns)
+        
         assert len(env_fns) == n_parallel_envs
         assert len(env_init_fn_dills) == n_test
 
@@ -374,6 +379,8 @@ class RlbenchNonParallelRunner(BaseRunner):
         # setup env
         env_seeds = []
         env_init_fn_dills = []
+        # 使用第一个有效任务来初始化环境（避免使用循环中的最后一个任务）
+        initial_task_name = env_task_names[0] if env_task_names else None
         for i in range(n_test):
             this_task_name = env_task_names[i]
             seed = test_start_seed + i
@@ -381,7 +388,31 @@ class RlbenchNonParallelRunner(BaseRunner):
             enable_render = i < n_test_vis
 
             def init_fn(env, task_name=this_task_name, seed=seed, enable_render=enable_render):
-                env.env.env.set_task(task_name, seed=seed)
+                # 验证任务名称是否在过滤后的列表中
+                from modular_policy.env.rlbench.factory import get_subtasks
+                # 获取原始任务组名称（如 'mt4'）
+                original_task = task_name.split('_')[0] if '_' in task_name else task_name
+                # 如果原始任务是多任务组，获取子任务列表
+                if original_task in ['mt2', 'mt3', 'mt4', 'mt5']:
+                    valid_tasks = get_subtasks(original_task)
+                else:
+                    valid_tasks = [task_name]
+                if task_name not in valid_tasks:
+                    raise RuntimeError(
+                        f"任务 '{task_name}' 不在有效任务列表中。"
+                        f"有效任务: {valid_tasks}"
+                    )
+                try:
+                    env.env.env.set_task(task_name, seed=seed)
+                except RuntimeError as e:
+                    if "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                        raise RuntimeError(
+                            f"无法设置任务 '{task_name}'。"
+                            f"这可能是CoppeliaSim版本兼容性问题。"
+                            f"原始错误: {e}"
+                        ) from e
+                    else:
+                        raise
                 env.env.video_recoder.stop()
                 env.env.file_path = None
                 if enable_render:
@@ -391,13 +422,23 @@ class RlbenchNonParallelRunner(BaseRunner):
                     filename.parent.mkdir(parents=True, exist_ok=True)
                     filename = str(filename)
                     env.env.file_path = filename
-                env.reset(seed=seed)
+                try:
+                    env.reset(seed=seed)
+                except RuntimeError as e:
+                    if "路径规划API错误" in str(e) or "V-REP side" in str(e) or "Return value: -1" in str(e):
+                        raise RuntimeError(
+                            f"任务 '{task_name}' 的reset失败。"
+                            f"这可能是CoppeliaSim版本兼容性问题。"
+                            f"原始错误: {e}"
+                        ) from e
+                    else:
+                        raise
             env_init_fn_dills.append(dill.dumps(init_fn))
 
         env = MultiStepWrapper(
             VideoRecordingWrapper(
                 RlbenchEnv(
-                    task_name=this_task_name,
+                    task_name=initial_task_name,
                     image_size=image_size,
                     num_points=num_points,
                     enable_depth=enable_depth,

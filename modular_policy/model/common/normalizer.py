@@ -179,40 +179,98 @@ class SingleFieldLinearNormalizer(DictOfTensorMixin):
 
 
 
-def _fit(data: Union[torch.Tensor, np.ndarray, zarr.Array],
-        last_n_dims=1,
-        dtype=torch.float32,
-        mode='limits',
-        output_max=1.,
-        output_min=-1.,
-        range_eps=1e-4,
-        fit_offset=True):
-    assert mode in ['limits', 'gaussian']
+def _fit(
+    data: Union[torch.Tensor, np.ndarray, zarr.Array],
+    last_n_dims: int = 1,
+    dtype: torch.dtype = torch.float32,
+    mode: str = "limits",
+    output_max: float = 1.0,
+    output_min: float = -1.0,
+    range_eps: float = 1e-4,
+    fit_offset: bool = True,
+):
+    """
+    内存友好的统计计算：
+    - 对于 torch.Tensor / np.ndarray：保持原有行为
+    - 对于 zarr.Array：按块流式统计，避免一次性 load 全量到内存
+    """
+    assert mode in ["limits", "gaussian"]
     assert last_n_dims >= 0
     assert output_max > output_min
 
-    # convert data to torch and type
-    if isinstance(data, zarr.Array):
-        data = data[:]
-    if isinstance(data, np.ndarray):
-        data = torch.from_numpy(data)
-    if dtype is not None:
-        data = data.type(dtype)
+    # ========= 非 zarr 情况：保持原来的逻辑（用 torch 计算） =========
+    if not isinstance(data, zarr.Array):
+        if isinstance(data, np.ndarray):
+            data = torch.from_numpy(data)
+        if dtype is not None:
+            data = data.type(dtype)
 
-    # convert shape
-    dim = 1
-    if last_n_dims > 0:
-        dim = np.prod(data.shape[-last_n_dims:])
-    data = data.reshape(-1,dim)
+        dim = 1
+        if last_n_dims > 0:
+            dim = int(np.prod(data.shape[-last_n_dims:]))
+            data = data.reshape(-1, dim)
 
-    # compute input stats min max mean std
-    input_min, _ = data.min(axis=0)
-    input_max, _ = data.max(axis=0)
-    input_mean = data.mean(axis=0)
-    input_std = data.std(axis=0)
+        # 使用 torch 的按维统计
+        input_min, _ = data.min(dim=0)
+        input_max, _ = data.max(dim=0)
+        input_mean = data.mean(dim=0)
+        input_std = data.std(dim=0)
+    else:
+        # ========= zarr.Array：分块统计，降低 RAM 占用 =========
+        arr: zarr.Array = data
+        shape = arr.shape
+
+        # last_n_dims 决定了 feature 维度的展开方式
+        dim = 1
+        if last_n_dims > 0:
+            dim = int(np.prod(shape[-last_n_dims:]))
+
+        # 初始化累积量
+        global_min = None
+        global_max = None
+        sum_ = None
+        sumsq = None
+        count = 0
+
+        # 按时间维（第 0 维）分块
+        chunk_len = arr.chunks[0] if arr.chunks is not None else 1024
+        chunk_len = int(max(1, min(chunk_len, 4096)))
+
+        for start in range(0, shape[0], chunk_len):
+            end = min(start + chunk_len, shape[0])
+            # (chunk, ...) -> torch.Tensor
+            np_chunk = arr[start:end]  # 只把一小段 load 进内存
+            x = torch.from_numpy(np_chunk).type(dtype)
+            x = x.reshape(-1, dim)  # (N, D)
+
+            if sum_ is None:
+                sum_ = torch.zeros(dim, dtype=dtype)
+                sumsq = torch.zeros(dim, dtype=dtype)
+
+                global_min = torch.full((dim,), float("inf"), dtype=dtype)
+                global_max = torch.full((dim,), float("-inf"), dtype=dtype)
+
+            # 更新统计量
+            sum_ += x.sum(dim=0)
+            sumsq += (x * x).sum(dim=0)
+            count += x.shape[0]
+
+            batch_min, _ = x.min(dim=0)
+            batch_max, _ = x.max(dim=0)
+            global_min = torch.minimum(global_min, batch_min)
+            global_max = torch.maximum(global_max, batch_max)
+
+        # 根据累积量计算均值和方差
+        input_min = global_min
+        input_max = global_max
+        input_mean = sum_ / max(count, 1)
+        # E[x^2] - (E[x])^2
+        var = sumsq / max(count, 1) - input_mean * input_mean
+        var = torch.clamp(var, min=0.0)
+        input_std = torch.sqrt(var)
 
     # compute scale and offset
-    if mode == 'limits':
+    if mode == "limits":
         if fit_offset:
             # unit scale
             input_range = input_max - input_min
@@ -231,31 +289,35 @@ def _fit(data: Union[torch.Tensor, np.ndarray, zarr.Array],
             input_abs = torch.maximum(torch.abs(input_min), torch.abs(input_max))
             ignore_dim = input_abs < range_eps
             input_abs[ignore_dim] = output_abs
-            # don't scale constant channels 
+            # don't scale constant channels
             scale = output_abs / input_abs
             offset = torch.zeros_like(input_mean)
-    elif mode == 'gaussian':
+    elif mode == "gaussian":
         ignore_dim = input_std < range_eps
         scale = input_std.clone()
         scale[ignore_dim] = 1
         scale = 1 / scale
 
         if fit_offset:
-            offset = - input_mean * scale
+            offset = -input_mean * scale
         else:
             offset = torch.zeros_like(input_mean)
-    
+
     # save
-    this_params = nn.ParameterDict({
-        'scale': scale,
-        'offset': offset,
-        'input_stats': nn.ParameterDict({
-            'min': input_min,
-            'max': input_max,
-            'mean': input_mean,
-            'std': input_std
-        })
-    })
+    this_params = nn.ParameterDict(
+        {
+            "scale": scale,
+            "offset": offset,
+            "input_stats": nn.ParameterDict(
+                {
+                    "min": input_min,
+                    "max": input_max,
+                    "mean": input_mean,
+                    "std": input_std,
+                }
+            ),
+        }
+    )
     for p in this_params.parameters():
         p.requires_grad_(False)
     return this_params
