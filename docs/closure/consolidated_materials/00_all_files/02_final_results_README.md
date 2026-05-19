@@ -52,7 +52,7 @@
 
 ## 视频说明
 
-- `videos/` 中保存了 17 个评估视频副本和视频说明文件。
+- `videos/` 中保存了 17 个评估视频副本和视频说明文件，对应 `front_rgb`、`wrist_rgb`、`overhead_rgb`、`fused_pointcloud`、`fused_dino`、`joint_positions`、`gripper_joint_positions` 这 7 类输入。
 - 这些视频主要来自 `epoch 600` 评估尝试。
 - 视频可作为结果展示材料，但不等于完整成功率日志。
 

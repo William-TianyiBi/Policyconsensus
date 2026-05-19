@@ -14,8 +14,8 @@
   - 适合作为当前结题材料的统一入口
 
 - [multimodal_assets_and_algorithm.md](/home/lksjoif/policyconsensus/docs/closure/multimodal_assets_and_algorithm.md)
-  - 多模态数据资产定义
-  - Vision / Vision-Tactile / MT4 多模态能力说明
+  - 17 个视频的数据口径说明
+  - `front_rgb` / `wrist_rgb` / `overhead_rgb` / `fused_pointcloud` / `fused_dino` / `joint_positions` / `gripper_joint_positions`
   - Policy Consensus 的融合与策略一致性原理
 
 - [technical_log_and_environment_postmortem.md](/home/lksjoif/policyconsensus/docs/closure/technical_log_and_environment_postmortem.md)
@@ -33,7 +33,7 @@
 
 - `open_box` 单任务成果线是 `RGB-only`
 - `output/ep-0600_sr-0.750.ckpt` 是 `rb-mt4` 的组合策略 checkpoint
-- 触觉内容属于仓库已具备的扩展能力，不是当前 `RLBench open_box` 主实验输入
+- 当前结题材料统一以 17 个视频对应的 7 类输入为描述口径
 - 所有环境说明统一以 `policy-consensus` conda 环境为基线
 
 ## 推荐阅读顺序
