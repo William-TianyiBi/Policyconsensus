@@ -1,73 +1,50 @@
-# 技术日志与环境踩坑复盘
+# 训练与评估故障统一复盘（MT4）
 
-## 背景
+## 文档目的
 
-本项目在结题阶段需要同时复盘两类问题：
+本文档统一合并以下 5 份历史文档，作为唯一保留版本：
 
-- RLBench / PyRep / CoppeliaSim / X-server 等仿真环境问题
-- 训练硬件从消费级 GPU 迁移到数据中心 GPU 的工程问题
+- `TASK_FAILURE_ANALYSIS.md`
+- `SOLUTION_FOR_EVAL_ERROR.md`
+- `technical_log_and_environment_postmortem.md`
+- `TRAINING_HANG_ANALYSIS.md`
+- `WHY_TASKS_CANNOT_TRAIN.md`
 
-当前所有复现命令的环境基线统一为：
+目标是保留有效信息、去重口径、降低维护成本。
 
-```bash
-conda activate policy-consensus
-```
+## 一、核心结论（先看这个）
 
-## 时间线
+1. 当前主要阻塞不是策略结构本身，而是 `CoppeliaSim 4.1.0 + RLBench` 在部分任务上的初始化兼容性与路径规划可达性问题。
+2. `Return value: -1` 代表仿真器侧路径规划 API 失败，常见于任务初始化 `task.validate()`。
+3. 失败模式有两类：
+   - 快速失败（抛异常，可重试）
+   - 调用卡住（hang，无超时时会一直等待，重试机制无法触发）
+4. `open_box` 可稳定训练/评估；`toilet_seat_up`、`open_drawer` 在当前环境下基本不可用；`take_umbrella_out_of_umbrella_stand` 部分可用。
+5. 结题阶段应优先稳定复现，统一使用非并行评估（`PARALLEL_RLBENCH=0`）。
 
-### 2025-12-13
+## 二、时间线摘要
 
-- MT4 `M1` 早期训练与 checkpoint 迭代开始沉淀
-- 形成多份 `train_spec_rgb_pcd_rb-mt4_M1_soft_gating_N50` 训练工件
+- `2025-12-13`：MT4 M1 早期训练工件沉淀。
+- `2026-01-04`：单任务训练配置落地。
+- `2026-01-15`：MT4 M2 路线继续实验。
+- `2026-01-21`：出现 N200 级训练工件。
+- `2026-02-08` 至 `2026-02-09`：基于 `ep-0600_sr-0.750.ckpt` 多次评估，产出部分视频，但部分目录日志不完整。
+- `2026-02-11`：进入工程复盘与归档阶段。
 
-### 2026-01-04
+## 三、问题分层与根因
 
-- `open_box RGB-only` 单任务训练配置落地
-- 生成：
-  - `output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml`
+### 1) PyRep / CoppeliaSim 库加载链路问题
 
-### 2026-01-15
+症状：
+- RLBench 初始化即失败。
+- Python 可 import，但仿真器启动失败。
 
-- MT4 `M2` 路线继续实验
-- 形成新的 `train_spec_rgb_pcd_rb-mt4_M2_soft_gating_N50` 工件
+高频根因：
+- `COPPELIASIM_ROOT` 路径错误。
+- `LD_LIBRARY_PATH` 未包含仿真器目录。
+- `QT_QPA_PLATFORM_PLUGIN_PATH` 未正确设置。
 
-### 2026-01-21
-
-- 出现 `N200` 级别训练工件，说明训练进入更完整阶段
-
-### 2026-02-08 至 2026-02-09
-
-- 使用 `ep-0600_sr-0.750.ckpt` 多次做评估尝试
-- 生成了部分视频产物
-- 但多数评估目录缺少完整 `eval_log.json`
-- 说明评估阶段存在中断、环境不稳定或路径规划失败问题
-
-### 2026-02-11
-
-- 已有对 epoch 600 评估结果的阶段性整理报告
-- 标志着项目从“跑实验”转入“工程复盘与归档”
-
-## 一、症状与根因分析
-
-## 1. PyRep / CoppeliaSim 加载失败
-
-### 症状
-
-- RLBench 初始化阶段直接报错
-- Python 能 import 部分包，但在底层仿真器启动时失败
-- 常见表现是动态库找不到，或 PyRep 无法正确连接仿真器
-
-### 根因
-
-这类问题通常不是 Python 逻辑错误，而是底层库加载链路没有对齐：
-
-- `COPPELIASIM_ROOT` 未设置或指向错误目录
-- `LD_LIBRARY_PATH` 未包含 CoppeliaSim 目录
-- `QT_QPA_PLATFORM_PLUGIN_PATH` 未指向正确位置
-
-### 解决方案
-
-统一采用以下环境基线：
+建议基线：
 
 ```bash
 conda activate policy-consensus
@@ -76,178 +53,85 @@ export LD_LIBRARY_PATH="$COPPELIASIM_ROOT:$LD_LIBRARY_PATH"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
 ```
 
-### 方法论总结
+### 2) X-server / OpenGL 问题
 
-这一类问题的排查顺序应该是：
+症状：
+- `DISPLAY` 不可用。
+- 无头环境下 OpenGL 初始化异常。
 
-1. 先确认路径是否存在
-2. 再确认动态库搜索路径是否包含仿真器目录
-3. 最后检查 Qt 插件路径
+根因：
+- 仿真运行依赖显示服务器和图形上下文，不是纯 Python 逻辑问题。
 
-这属于“库加载问题”，不应与 RLBench 任务逻辑问题混写。
+工程策略：
+- 优先使用稳定图形会话或 Xvfb。
+- 评估统一走非并行模式，减少资源争用和定位复杂度。
 
-## 2. X-server 与 OpenGL 问题
+### 3) 路径规划 API 失败（`Return value: -1`）
 
-### 症状
-
-- 远程环境中 `DISPLAY` 不可用
-- 无头环境下 OpenGL 初始化异常
-- 有时即使 `headless=True`，底层仍会对显示资源有依赖
-
-### 根因
-
-RLBench / CoppeliaSim / PyRep 的运行并不只是一个纯 Python 进程问题，底层仍涉及显示服务器和 OpenGL 上下文。
-
-常见根因包括：
-
-- `DISPLAY=:0` 在远程环境中不可用
-- 服务器没有有效 X session
-- 无头场景下图形上下文创建失败
-
-### 解决方案
-
-推荐两种思路：
-
-- 有稳定图形会话时，显式验证当前 `DISPLAY`
-- 无头评估时，优先采用 `Xvfb` 或更稳妥的非并行路径
-
-结题文档中推荐的默认环境基线：
-
-```bash
-conda activate policy-consensus
-export COPPELIASIM_ROOT="$HOME/.coppeliasim.bak"
-export LD_LIBRARY_PATH="$COPPELIASIM_ROOT:$LD_LIBRARY_PATH"
-export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
-export PARALLEL_RLBENCH=0
-```
-
-### 方法论总结
-
-这一类问题属于“显示服务器问题”，与库加载问题不同。正确做法是把两者分层排查，而不是把所有错误都笼统归因于 RLBench 本身。
-
-## 3. `Return value: -1` 路径规划失败
-
-### 症状
-
-典型错误为：
+典型错误：
 
 ```text
 RuntimeError: The call failed on the V-REP side. Return value: -1
 ```
 
-它集中出现在：
+触发机制：
+- 初始化时 `task.validate()` 调用路径规划（OMPL）。
+- 在复杂 waypoint 或不利随机初始状态下，API 可能失败。
 
-- `open_drawer`
-- `toilet_seat_up`
-- `take_umbrella_out_of_umbrella_stand`
+### 4) 路径规划 hang 导致“重试卡死”
 
-### 根因
+关键点：
+- 重试机制只能处理“抛异常”的失败。
+- 若底层 API 卡住不返回，流程会停在 `reset()/validate()`，不会进入 `except`，看起来像训练或评估卡死。
 
-这个问题的本质不是“脚本偶发崩溃”，而是：
+## 四、任务可用性结论（当前环境口径）
 
-- RLBench 在任务初始化阶段会调用 `task.validate()`
-- `task.validate()` 依赖 CoppeliaSim 4.1.0 的路径规划 / OMPL 能力
-- 某些任务的 waypoint 或随机初始状态会导致路径规划 API 无法找到可行路径
+| 任务 | 可用性 | 主要问题 | 结论 |
+|---|---|---|---|
+| `open_box` | 高 | 无明显初始化阻塞 | 可稳定训练与评估 |
+| `take_umbrella_out_of_umbrella_stand` | 中 | 部分随机初始化下路径不可达 | 可用但需重试 |
+| `toilet_seat_up` | 低 | 路径规划常失败或卡住 | 当前环境下不建议使用 |
+| `open_drawer` | 低 | 路径规划常失败或卡住 | 当前环境下不建议使用 |
 
-因此该问题本质上是：
+## 五、对训练、数据收集、评估的影响
 
-- 任务定义复杂度
-- 仿真器版本兼容性
-- 路径规划可达性
+### 1) 数据收集
 
-三者耦合后的结果。
+- 失败任务会显著拉低采集效率。
+- `gen_data.py` 的异常处理可以跳过失败 episode，但无法解决 hang 型失败。
 
-### 解决方案
+### 2) 训练阶段
 
-当前阶段的工程策略不是“硬修仿真器”，而是：
+- 若训练任务集合包含高失败任务，可能出现“长期无进展/卡住”。
+- 已有可用 checkpoint（如 `ep-0600_sr-0.750.ckpt`）说明在可用任务子集下训练是可完成的。
 
-- 明确这是环境兼容性问题
-- 对失败任务做可初始化性审计
-- 在结题中区分“模型问题”和“环境阻塞问题”
+### 3) 评估阶段
 
-### 方法论总结
+- 并行评估会放大不稳定性，常见“有视频无完整日志”。
+- 单任务评估更容易定位问题。
 
-这里要避免一个常见误区：
+## 六、已落地修复与现有策略
 
-- 不能把所有失败都归因于模型能力不足
-
-对于当前仓库，剩余任务的主要阻碍是：
-
-- `CoppeliaSim 4.1.0 + RLBench` 初始化兼容性
-
-而不是策略结构本身已经被证明无效。
-
-## 4. 并行评估副作用
-
-### 症状
-
-- 评估中部分视频存在缓冲异常
-- 有视频但无完整日志
-- 并行环境下问题定位更困难
-
-### 根因
-
-并行 runner 虽然更快，但会带来：
-
-- 多进程环境管理复杂度提高
-- 视频缓冲与资源释放问题
-- 在 RLBench 不稳定任务上放大初始化失败影响
-
-### 解决方案
-
-结题阶段统一采用：
+1. 任务过滤：在任务选择层过滤高失败任务（避免不可用任务进入主流程）。
+2. 重试机制：评估流程中增加重试并记录日志（对“快速失败”有效）。
+3. 数据采集容错：失败 episode 跳过继续。
+4. 统一非并行评估：
 
 ```bash
 export PARALLEL_RLBENCH=0
 ```
 
-这会让 `RlbenchRunner` 切换到非并行 runner，降低吞吐，但显著提升可复现性和排障可解释性。
+## 七、推荐操作流程（评估前）
 
-### 方法论总结
+### 1) 先重启仿真器进程
 
-在结题阶段，稳定性优先于吞吐量。非并行评估不是性能优化方案，而是可复现性优化方案。
+```bash
+pkill -9 coppeliaSim
+pkill -9 CoppeliaSim
+sleep 5
+```
 
-## 二、硬件迁移复盘
-
-## 1. 问题背景
-
-项目训练过程中使用过不同显卡环境。早期在消费级显卡上进行训练时，出现了一些训练稳定性、资源约束或环境兼容性问题。
-
-已确认需要在结题材料中单列说明：
-
-- `RTX 4070` 路线存在训练问题
-- 为确保正式训练能够稳定完成，最终租用 `A100` 完成核心训练
-
-## 2. 结题阶段建议表述
-
-建议使用以下工程化表述：
-
-- 训练早期曾尝试在 `RTX 4070` 环境中运行
-- 由于训练稳定性、资源容量或环境兼容性方面存在问题，消费级显卡路线未作为最终结果交付环境
-- 为保证正式训练与实验结果稳定复现，后续迁移到 `A100` 平台完成核心训练
-- 这一过程体现了项目在工程实施中完成了从消费级 GPU 到数据中心 GPU 的训练迁移
-
-## 3. 为什么要单独归类
-
-这一类问题和 RLBench 初始化问题不同。
-
-它属于：
-
-- 训练资源问题
-- 训练稳定性问题
-- 工程部署与资源调度问题
-
-不应与：
-
-- `PyRep` 连接失败
-- `DISPLAY` 异常
-- `Return value: -1` 路径规划失败
-
-放在同一类问题里混写。
-
-## 三、复现建议
-
-推荐采用以下最小稳定基线：
+### 2) 使用稳定环境变量基线
 
 ```bash
 conda activate policy-consensus
@@ -257,15 +141,49 @@ export QT_QPA_PLATFORM_PLUGIN_PATH="$COPPELIASIM_ROOT"
 export PARALLEL_RLBENCH=0
 ```
 
-评估时优先先跑小样本：
+### 3) 先小样本，再放大
 
-- 先做 `5` 个 episode 的初始化审计
-- 再做 `20` 个 episode 的零样本评估
-- 确认环境稳定后再扩大样本数
+- 先跑 5 到 10 个 episode 做初始化审计。
+- 稳定后再扩到 50 到 200。
 
-## 四、局限性
+### 4) 单任务优先（更稳）
 
-- 当前结论默认不升级 `CoppeliaSim`
-- 仍沿用 `4.1.0` 的兼容性约束
-- 因此结题报告中必须保留“环境阻塞”这一结论
-- 当前目标是给出工程上自洽、可解释、可复现的归档版本，而不是在未更换仿真器版本的前提下强行宣称所有任务都可稳定运行
+```bash
+python scripts/eval_single_task.py \
+  -c /home/lksjoif/policyconsensus/output/ep-0600_sr-0.750.ckpt \
+  -t open_box \
+  -n 200 \
+  -d cuda:0 \
+  --max_retries 5
+```
+
+## 八、训练卡顿专项结论
+
+训练或评估“卡住”与下列链路直接相关：
+
+- 任务初始化 -> `task.validate()` -> 路径规划 API
+
+当 API hang 时，普通重试逻辑不会触发。要彻底治理，需要在任务初始化路径上增加超时控制或隔离执行机制（例如子进程或可中断超时策略）。
+
+## 九、硬件迁移复盘
+
+- 训练早期在消费级 GPU（如 `RTX 4070`）路径上存在稳定性/资源约束问题。
+- 核心训练迁移到 `A100` 后，结果产出稳定性更好。
+- 该问题属于训练资源与部署层问题，应与仿真兼容性问题分开表述。
+
+## 十、局限性与后续方向
+
+局限性：
+- 当前结论建立在 `CoppeliaSim 4.1.0` 约束下。
+- 未更换仿真器版本前，部分任务不可用结论仍成立。
+
+后续方向：
+1. 评估升级 CoppeliaSim 版本并验证 RLBench 兼容性。
+2. 对高失败任务做 waypoint 可达性审计与任务定义调整。
+3. 在环境层加入严格超时保护，减少 hang 风险。
+
+## 附：保留的相关文档
+
+- `EVAL_DIAGNOSIS_REPORT.md`
+- `COPPELIASIM 问题.md`
+

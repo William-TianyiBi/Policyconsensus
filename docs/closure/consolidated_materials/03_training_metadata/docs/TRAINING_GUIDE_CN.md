@@ -99,7 +99,7 @@ python -c "import modular_policy; print('✅ modular_policy 已安装')"
 # 检查数据集目录
 ls -lh data/rlbench/mt4_expert_200.zarr/
 
-# 如果目录不存在，需要下载或生成数据集
+# 如果目录不存在，需要下载数据集
 ```
 
 ### 步骤 2.2: 选项 A - 下载预收集的数据集（推荐）
@@ -129,21 +129,7 @@ ls -lh data/rlbench/mt4_expert_200.zarr/
 - 数据集目录存在
 - 目录中包含多个子目录和文件
 
-### 步骤 2.3: 选项 B - 生成自己的数据集
-
-```bash
-# 激活环境
-conda activate policy-consensus
-
-# 生成数据集（这需要 CoppeliaSim 运行，可能需要较长时间）
-python scripts/manip_data.py gen rlbench -t mt4 -c 200
-
-# 这将在 data/rlbench/ 目录下生成数据集
-```
-
-**注意：** 生成数据集需要 CoppeliaSim 正常运行，可能需要较长时间。
-
-### 步骤 2.4: 验证数据集
+### 步骤 2.3: 验证数据集
 
 ```bash
 # 检查数据集结构
@@ -398,7 +384,7 @@ conda run -n policy-consensus python --version
 **解决方案：**
 ```bash
 # 按照步骤 2.2 下载数据集
-# 或按照步骤 2.3 生成数据集
+# 或重新下载数据集
 ```
 
 ### 问题 3: CUDA 内存不足
@@ -524,4 +510,3 @@ screen -S training
 ---
 
 祝您训练顺利！🚀
-

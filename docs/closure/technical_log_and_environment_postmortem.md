@@ -22,7 +22,7 @@ conda activate policy-consensus
 
 ### 2026-01-04
 
-- `open_box RGB-only` 单任务训练配置落地
+- `MT4混合策略任务模型` 单任务训练配置落地
 - 生成：
   - `output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml`
 

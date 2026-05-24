@@ -36,13 +36,13 @@
 ## 当前结果口径
 
 - `open_box` 单任务成果线：
-  - `RGB-only`
+  - `MT4混合策略任务模型`
   - 配置文件来源为 `output/20260104/184329_train_dp_unet_rgb_rb-open_box_N200/.hydra/config.yaml`
 
 - MT4 代表性 checkpoint 成果线：
   - `output/ep-0600_sr-0.750.ckpt`
   - 属于 `rb-mt4` 组合策略结果
-  - 不是 `open_box RGB-only` 单任务模型
+  - 不是 `MT4混合策略任务模型` 单任务模型
 
 - 当前仓库中可直接引用的已知评估日志结果：
   - `output/eval_results/organized/2026-01/test_20260104_124225/eval_log.json`

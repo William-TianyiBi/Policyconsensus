@@ -48,7 +48,7 @@ python scripts/manip_data.py gen rlbench -t mt4 -c 200
 
 ## ⚙️ 训练配置选择
 
-### 1. RGB Only 配置（轻量级，推荐新手）
+### 1. MT4混合策略任务模型（配置）（轻量级，推荐新手）
 
 **配置文件**: `train_dp_unet_rgb`
 
@@ -144,7 +144,7 @@ python scripts/manip_policy.py \
 
 ### 不同配置的训练时间对比
 
-#### RGB Only 配置（`train_dp_unet_rgb`）
+#### MT4混合策略任务模型（配置）（`train_dp_unet_rgb`）
 
 | GPU型号 | 1001 epochs | 200 epochs | 100 epochs |
 |---------|------------|-----------|-----------|
@@ -220,7 +220,7 @@ python scripts/manip_data.py gen rlbench -t open_box -c 200
 #### 方式1: 使用脚本（推荐）
 
 ```bash
-# Open Box任务（RGB Only）
+# Open Box任务（MT4混合策略任务模型）
 ./train_open_box.sh 200 1001 cuda:0
 
 # MT4多任务（RGB + PCD + DINO）
@@ -429,7 +429,7 @@ python scripts/manip_policy.py \
 
 - 减少batch size（在配置文件中）
 - 减少数据集大小
-- 使用更简单的配置（RGB Only）
+- 使用更简单的配置（MT4混合策略任务模型）
 
 ### 3. 训练太慢？
 
@@ -453,7 +453,7 @@ python scripts/manip_policy.py \
 
 - **Epoch数量**: 100-200
 - **数据集大小**: 50 episodes
-- **配置**: RGB Only
+- **配置**: MT4混合策略任务模型
 - **预计时间**: 30-60分钟（RTX 3090/4090）
 
 ### 启动命令（最简单）

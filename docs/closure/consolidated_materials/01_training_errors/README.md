@@ -13,7 +13,7 @@
 ## 内容分类
 
 - `docs/`
-  - 原始分析文档和修复总结
+  - 统一复盘文档与专项诊断文档
 
 - `summaries/`
   - 预留给后续压缩版摘要
@@ -21,8 +21,8 @@
 ## 建议先看
 
 1. [`docs/technical_log_and_environment_postmortem.md`](./docs/technical_log_and_environment_postmortem.md)
-2. [`docs/TASK_FAILURE_ANALYSIS.md`](./docs/TASK_FAILURE_ANALYSIS.md)
-3. [`docs/API_CALL_FIX_SUMMARY.md`](./docs/API_CALL_FIX_SUMMARY.md)
+2. [`docs/EVAL_DIAGNOSIS_REPORT.md`](./docs/EVAL_DIAGNOSIS_REPORT.md)
+3. [`docs/COPPELIASIM 问题.md`](./docs/COPPELIASIM%20问题.md)
 
 ## 当前最关键的问题线
 
